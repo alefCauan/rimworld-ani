@@ -1,0 +1,88 @@
+name: render
+on:
+  workflow_dispatch:
+    inputs:
+      resolucao: {description: 'LxA', default: '1920x1080'}
+      amostras: {description: 'Amostras por pixel', default: '10'}
+      planos: {description: 'Planos a refazer, ex.: DEF (vazio = todos)', default: ''}
+      base: {description: 'ID da execução de onde reaproveitar os outros planos', default: ''}
+  push:
+    branches: [main]
+    paths: ['.render']
+permissions:
+  contents: read
+env:
+  RES: ${{ inputs.resolucao || '1920x1080' }}
+  AMO: ${{ inputs.amostras || '10' }}
+jobs:
+  quadros:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {p: A, n: 150, k: 0, de: 3}
+          - {p: A, n: 150, k: 1, de: 3}
+          - {p: A, n: 150, k: 2, de: 3}
+          - {p: B, n: 62, k: 0, de: 1}
+          - {p: C, n: 150, k: 0, de: 3}
+          - {p: C, n: 150, k: 1, de: 3}
+          - {p: C, n: 150, k: 2, de: 3}
+          - {p: D, n: 96, k: 0, de: 2}
+          - {p: D, n: 96, k: 1, de: 2}
+          - {p: E, n: 84, k: 0, de: 2}
+          - {p: E, n: 84, k: 1, de: 2}
+          - {p: F, n: 192, k: 0, de: 4}
+          - {p: F, n: 192, k: 1, de: 4}
+          - {p: F, n: 192, k: 2, de: 4}
+          - {p: F, n: 192, k: 3, de: 4}
+          - {p: H, n: 108, k: 0, de: 2}
+          - {p: H, n: 108, k: 1, de: 2}
+          - {p: I, n: 96, k: 0, de: 2}
+          - {p: I, n: 96, k: 1, de: 2}
+          - {p: J, n: 60, k: 0, de: 1}
+          - {p: K, n: 60, k: 0, de: 1}
+          - {p: L, n: 66, k: 0, de: 1}
+          - {p: M, n: 84, k: 0, de: 2}
+          - {p: M, n: 84, k: 1, de: 2}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ inputs.planos == '' || !inputs.planos || contains(inputs.planos, matrix.p) }}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: render
+        if: ${{ inputs.planos == '' || !inputs.planos || contains(inputs.planos, matrix.p) }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1 >/dev/null
+          pip install -q bpy==5.3.1 numpy opencv-python-headless pillow
+          case ${{ matrix.p }} in A|B|C) S=anim.py;; *) S=anim34.py;; esac
+          python $S ${{ matrix.p }} 0 999 1 $RES $AMO ${{ matrix.k }}/${{ matrix.de }} | grep --line-buffered '^F' || true
+          python trata.py; ls t | wc -l; test "$(ls t | wc -l)" -gt 0
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.planos == '' || !inputs.planos || contains(inputs.planos, matrix.p) }}
+        with: {name: 'q-${{ matrix.p }}-${{ matrix.k }}', path: t, retention-days: 30, compression-level: 0}
+  video:
+    needs: quadros
+    runs-on: ubuntu-24.04
+    permissions: {contents: write, actions: read}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - name: planos reaproveitados
+        if: ${{ inputs.base }}
+        uses: actions/download-artifact@v4
+        with: {pattern: 'q-*', path: t, merge-multiple: true, run-id: '${{ inputs.base }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'q-*', path: t, merge-multiple: true}
+      - name: montagem
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-inter >/dev/null
+          pip install -q numpy scipy opencv-python-headless pillow
+          python som34.py && python monta_ep.py episodio-1.mp4 ${RES#*x}
+      - name: publica
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          gh release view episodio-1 >/dev/null 2>&1 || gh release create episodio-1 --title "Episode 1 (work in progress)" --notes "Scenes 1 to 4"
+          gh release upload episodio-1 episodio-1.mp4 --clobber
